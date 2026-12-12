@@ -1,0 +1,23 @@
+# JPEG frames from the VENTUNO Q's MIPI CSI camera, over HTTP. See README.md.
+#
+# Runs as root because it restarts cam-server when a capture session leaves it stuck.
+#
+# Install:
+#   sudo install -m 0755 camera_server.py /usr/local/sbin/ventunoq-camera
+#   sudo install -m 0644 ventunoq-camera.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ventunoq-camera
+# Settings (VQ_CAM_*) go in /etc/default/ventunoq-camera; the script's header lists them.
+[Unit]
+Description=VENTUNO Q camera frame server (MIPI CSI camera as JPEG over HTTP)
+After=cam-server.service network-online.target
+Wants=cam-server.service network-online.target
+
+[Service]
+EnvironmentFile=-/etc/default/ventunoq-camera
+ExecStart=/usr/local/sbin/ventunoq-camera
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
