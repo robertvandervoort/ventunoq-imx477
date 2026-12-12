@@ -71,11 +71,9 @@ for a 3040-line picture, and the sensor cuts the picture short by 6 lines.
 
 Test
 
-On a local copy of the two csi0 files
-  com.qti.sensormodule.rpi_imx477_csi0.bin
-  com.qti.sensormodule.rpi_imx477_csi0_exp.bin
-only the full-size mode's frame length was changed (the value stored next to the
-line length of 9000), nothing else:
+On a local copy of the sensor module files only the full-size mode's frame length
+was changed (the value stored next to the line length of 9000), nothing else.
+Measured with the sensor on CAMERA0 (the two csi0 files):
 
   frame length 3085 (as shipped)        3034 lines arrive, every frame dropped
   frame length 3087                     3036 lines arrive, every frame dropped
@@ -92,10 +90,15 @@ the exposure update replaces it, and with the line length of 9000 it comes to
 
 Request
 
-Set the full-size mode's frame length to 3111 in the rpi_imx477 sensor module.
-All five shipped files carry 3085 next to the line length of 9000:
+Set the full-size mode's frame length to 3111 in the rpi_imx477 sensor module,
+for all three camera connectors. All five shipped files carry 3085 next to the
+line length of 9000:
   rpi_imx477_csi0, _csi0_exp, _csi1, _csi1_exp, _csi2
-Only csi0 (CAMERA0) was tested here.
+The csi1 and csi2 files differ from the csi0 files in 3 or 4 bytes, none of them
+in the mode's timing, so CAMERA1 and CAMERA2 should fail the same way. With the
+same change made in all five files, cam-server loads all of them and CAMERA0
+streams at full size. No sensor was available on CAMERA1 or CAMERA2, so those
+two connectors were not tested with a camera.
 
 Other things seen with this sensor, which may deserve their own reports
 

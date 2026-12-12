@@ -10,8 +10,9 @@ Where something was not checked, it says so.
 
 - 1920×1080 at 30 frames a second works out of the box.
 - The full sensor (4056×3040) does **not** work with the stock packages: every frame is
-  dropped. The cause is one wrong number in the sensor's vendor file. It is reported
-  upstream; see [The full-resolution bug](#the-full-resolution-bug).
+  dropped. The cause is one wrong number in the sensor's vendor files, and it is in
+  the files for all three camera connectors. It is reported upstream; see
+  [The full-resolution bug](#the-full-resolution-bug).
 - Automatic white balance is unusable with the stock tuning. Fixed gains work.
 - The camera is `camera=1`, not `camera=0`.
 
@@ -98,6 +99,13 @@ With 3111 the full sensor streams at 30 frames a second, processed at 4000×3000
 at 4056×3040, and the 1920×1080 mode still works. Why 3089 is already enough was not
 worked out.
 
+**All three connectors.** The package ships one set of IMX477 sensor files for each
+camera connector (CAMERA0, CAMERA1, CAMERA2), five files in all, and every one carries
+the same frame length of 3085. So expect the same failure whichever connector the
+camera is on, and the fix has to go into all five. Checked here: with 3111 in all
+five files, `cam-server` loads them all and CAMERA0 streams at full size. A camera on
+CAMERA1 or CAMERA2 was not tested; there was only one camera.
+
 **Why there is no patch here.** The value sits inside Qualcomm's sensor module files
 (`/usr/lib/qcs9100/camera/com.qti.sensormodule.rpi_imx477_*.bin`). No user-facing
 setting for it was found. Those files are proprietary, and the package's licence
@@ -173,7 +181,7 @@ for `cam-server`.
 
 ## Not checked
 
-- CAMERA1 and CAMERA2, and more than one camera at a time.
+- A camera on CAMERA1 or CAMERA2, and more than one camera at a time.
 - How many data lanes the stock IMX477 modes use.
 - Any package version other than the ones in the table.
 - Frame sync between cameras.
