@@ -11,7 +11,8 @@ Where something was not checked, it says so.
 - 1920×1080 at 30 frames a second works out of the box.
 - The full sensor (4056×3040) does **not** work with the stock packages: every frame is
   dropped. The cause is one wrong number in the sensor's vendor files, and it is in
-  the files for all three camera connectors. It is reported upstream; see
+  the files for all three camera connectors. It is reported upstream as
+  [Launchpad bug #2192128](https://bugs.launchpad.net/ubuntu-qcom-iot/+bug/2192128); see
   [The full-resolution bug](#the-full-resolution-bug).
 - Automatic white balance is unusable with the stock tuning. Fixed gains work.
 - The camera is `camera=1`, not `camera=0`.
@@ -111,7 +112,10 @@ CAMERA1 or CAMERA2 was not tested; there was only one camera.
 setting for it was found. Those files are proprietary, and the package's licence
 forbids reverse engineering them, so this repository does not describe their layout
 and does not ship a tool that edits them. The details went to the owners instead. The
-report text is in [UPSTREAM-BUG.md](UPSTREAM-BUG.md). The lasting fix is a corrected
+report is [Launchpad bug #2192128](https://bugs.launchpad.net/ubuntu-qcom-iot/+bug/2192128)
+in the `ubuntu-qcom-iot` project, filed 2026-12-12; its text is also in
+[UPSTREAM-BUG.md](UPSTREAM-BUG.md). If you have the same failure, mark the bug as affecting
+you. The lasting fix is a corrected
 package, because a package update puts the shipped files back.
 
 ## Colour

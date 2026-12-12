@@ -2,10 +2,16 @@
 
 For the `ubuntu-qcom-iot` project on Launchpad (https://bugs.launchpad.net/ubuntu-qcom-iot),
 which is where Qualcomm's "Ubuntu on Qualcomm IoT platforms" support page sends bugs in
-these packages. The text below is plain text so it can be pasted as it is.
+these packages.
 
-Status: not filed yet. A search of that tracker on 2026-12-11 for "imx477",
-"frame size error" and "full resolution" found no existing report.
+**Status: filed on 2026-12-12 as [bug #2192128](https://bugs.launchpad.net/ubuntu-qcom-iot/+bug/2192128).**
+If you hit the same failure, mark the bug as affecting you there. A search of the tracker on 2026-12-11 for "imx477", "frame size error" and
+"full resolution" had found no earlier report.
+
+There is also a topic on the Arduino forum's VENTUNO Q category:
+https://forum.arduino.cc/t/imx477-on-the-ventuno-q-1080p-works-full-resolution-4056x3040-does-not-cause-found/1471405
+
+The text below is the report as filed. The filed one ends with a link to this repository.
 
 ---
 
