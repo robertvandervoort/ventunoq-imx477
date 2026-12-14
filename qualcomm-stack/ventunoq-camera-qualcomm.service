@@ -1,10 +1,12 @@
-# JPEG frames from the VENTUNO Q's MIPI CSI camera, over HTTP. See README.md.
+# JPEG frames from the VENTUNO Q's MIPI CSI camera, over HTTP. See ../docs/QUALCOMM-STACK.md.
+# This is the server for Qualcomm's stock camera stack (cam-server, qtiqmmfsrc), not the
+# one for the open drivers in ../server.
 #
 # Runs as root because it restarts cam-server when a capture session leaves it stuck.
 #
 # Install:
-#   sudo install -m 0755 camera_server.py /usr/local/sbin/ventunoq-camera
-#   sudo install -m 0644 ventunoq-camera.service /etc/systemd/system/
+#   sudo install -m 0755 qualcomm-stack/camera_server.py /usr/local/sbin/ventunoq-camera
+#   sudo install -m 0644 qualcomm-stack/ventunoq-camera-qualcomm.service /etc/systemd/system/ventunoq-camera.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ventunoq-camera
 # Settings (VQ_CAM_*) go in /etc/default/ventunoq-camera; the script's header lists them.
 [Unit]

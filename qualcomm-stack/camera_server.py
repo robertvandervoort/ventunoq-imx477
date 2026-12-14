@@ -18,7 +18,7 @@ VQ_CAM_TOKEN to require the header "x-camera-token" on /status and /frame.jpg.
 It needs root (or rights to restart cam-server.service) only for the automatic
 cam-server restart; set VQ_CAM_RESTART_CAM_SERVER=0 to run without.
 
-Python 3 standard library only. Tested with an IMX477 on CAMERA0; see README.md.
+Python 3 standard library only. Tested with an IMX477 on CAMERA0; see ../docs/QUALCOMM-STACK.md.
 """
 
 from __future__ import annotations

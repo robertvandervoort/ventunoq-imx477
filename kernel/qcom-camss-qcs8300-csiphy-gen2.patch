@@ -1,0 +1,18 @@
+--- ../orig/camss-csiphy-3ph-1-0.c	2026-12-12 23:44:10.532212488 +0000
++++ camss-csiphy-3ph-1-0.c	2026-12-12 23:44:42.442943335 +0000
+@@ -602,6 +602,7 @@
+ 		array_size = ARRAY_SIZE(lane_regs_sdm845[0]);
+ 		break;
+ 	case CAMSS_8775P:
++	case CAMSS_8300:
+ 		r = &lane_regs_sa8775p[0];
+ 		array_size = ARRAY_SIZE(lane_regs_sa8775p);
+ 		num_arrays = 1;
+@@ -651,6 +652,7 @@
+ 	case CAMSS_8280XP:
+ 	case CAMSS_845:
+ 	case CAMSS_8775P:
++	case CAMSS_8300:
+ 		ret = true;
+ 		break;
+ 	}

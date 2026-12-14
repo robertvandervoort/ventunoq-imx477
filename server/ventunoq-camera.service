@@ -1,0 +1,29 @@
+# JPEG frames from the VENTUNO Q's MIPI CSI cameras, over HTTP, on the open kernel
+# drivers. See ../docs/INSTALL.md.
+#
+# The cameras run only while someone is asking for frames.
+# Runs as root because it sets up the kernel's camera routing and sensor controls.
+#
+# Install:
+#   gcc -O3 -fopenmp -o /tmp/vq-camera capture/vq-camera.c -ljpeg -lm
+#   sudo install -m 0755 /tmp/vq-camera /usr/local/bin/vq-camera
+#   sudo install -m 0755 server/ventunoq-camera.py /usr/local/sbin/ventunoq-camera
+#   sudo install -m 0644 server/ventunoq-camera.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ventunoq-camera
+# Check:
+#   curl -s http://127.0.0.1:8088/status
+# Settings (VQ_CAM_*) go in /etc/default/ventunoq-camera; docs/REFERENCE.md lists them.
+[Unit]
+Description=VENTUNO Q camera frame server (MIPI CSI cameras as JPEG over HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/default/ventunoq-camera
+ExecStart=/usr/local/sbin/ventunoq-camera
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

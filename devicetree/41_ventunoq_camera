@@ -1,0 +1,25 @@
+#!/bin/sh
+# GRUB menu entry that boots the VENTUNO Q with the cameras on the open kernel drivers.
+# Install: sudo install -m 0755 devicetree/41_ventunoq_camera /etc/grub.d/ && sudo update-grub
+# Same kernel line as the stock 'Ubuntu' entry, plus `devicetree` (the tree
+# make-camera-dtb.py wrote) and module_blacklist=camera_qcs8300: Qualcomm's camera driver
+# claims the same hardware as the open drivers and must stay out.
+# The stock 'Ubuntu' entry stays in the menu and still boots the stock tree.
+set -e
+. /usr/share/grub/grub-mkconfig_lib
+DTB=/boot/ventunoq-camera/monaco-camera.dtb
+[ -f "$DTB" ] || exit 0
+ROOT_UUID=$(findmnt -no UUID /)
+. /etc/default/grub
+for f in /etc/default/grub.d/*.cfg; do [ -f "$f" ] && . "$f"; done
+cat <<EOF
+menuentry 'Ubuntu (open camera drivers)' --id ventunoq-camera {
+	insmod gzio
+	insmod part_gpt
+	insmod ext2
+	search --no-floppy --fs-uuid --set=root $ROOT_UUID
+	linux	/boot/vmlinuz root=UUID=$ROOT_UUID ro $GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT module_blacklist=camera_qcs8300
+	initrd	/boot/initrd.img
+	devicetree	$DTB
+}
+EOF

@@ -1,0 +1,11 @@
+#!/bin/sh
+# initramfs-tools hook, installed as /etc/initramfs-tools/hooks/ventunoq-camera by
+# build-modules.sh. The early boot image carries the kernel's own i2c-qcom-cci and loads
+# it before the root filesystem is there; this puts the patched build in the image, and
+# depmod then prefers it (updates/ comes first).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+[ -f "/lib/modules/${version}/updates/ventunoq-camera/i2c-qcom-cci.ko" ] && manual_add_modules i2c-qcom-cci
+exit 0

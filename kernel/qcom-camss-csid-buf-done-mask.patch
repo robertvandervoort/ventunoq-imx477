@@ -1,0 +1,25 @@
+--- a/camss-csid-gen3.c
++++ b/camss-csid-gen3.c
+@@ -309,6 +309,22 @@
+ 	/* Loop through all enabled VCs and configure stream for each */
+ 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
+ 		if (csid->phy.en_vc & BIT(i)) {
++			/*
++			 * csid_reset() unmasks the buffer-done interrupt only for
++			 * streams whose link is already enabled. When the CSID is
++			 * powered up before its source link is enabled (userspace
++			 * that opens the video node first and sets links up
++			 * afterwards, as libcamera does) the mask stays clear and
++			 * no frame ever completes. Unmask it at stream start too.
++			 */
++			if (enable) {
++				writel(BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET + i),
++				       csid->base + CSID_BUF_DONE_IRQ_CLEAR);
++				writel(0x1 << IRQ_CMD_CLEAR, csid->base + CSID_IRQ_CMD);
++				writel(readl(csid->base + CSID_BUF_DONE_IRQ_MASK) |
++				       BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET + i),
++				       csid->base + CSID_BUF_DONE_IRQ_MASK);
++			}
+ 			if (!csid->res->is_lite)
+ 				__csid_configure_top(csid);
+ 			__csid_configure_rdi_stream(csid, enable, i);

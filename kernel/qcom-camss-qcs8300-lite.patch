@@ -1,0 +1,234 @@
+--- a/camss-csid-gen3.c
++++ b/camss-csid-gen3.c
+@@ -60,7 +60,7 @@
+ #define CSID_REG_UPDATE_CMD		0x18
+ 
+ #define CSID_BUF_DONE_IRQ_STATUS	0x8C
+-#define		BUF_DONE_IRQ_STATUS_RDI_OFFSET	(csid_is_lite(csid) ? 1 : 13)
++#define		BUF_DONE_IRQ_STATUS_RDI_OFFSET	(csid_is_lite(csid) ? 0 : 13)
+ #define CSID_BUF_DONE_IRQ_MASK		0x90
+ #define CSID_BUF_DONE_IRQ_CLEAR		0x94
+ #define CSID_BUF_DONE_IRQ_SET		0x98
+@@ -99,8 +99,10 @@
+ #define		RDI_CFG1_CROP_V_EN		8
+ #define		RDI_CFG1_PACKING_FORMAT		15
+ 
+-#define CSID_RDI_IRQ_SUBSAMPLE_PATTERN(rdi)	(0x548 + 0x100 * (rdi))
+-#define CSID_RDI_IRQ_SUBSAMPLE_PERIOD(rdi)	(0x54C + 0x100 * (rdi))
++#define CSID_RDI_IRQ_SUBSAMPLE_PATTERN(rdi)	(csid_is_lite(csid) ? (0x348 + 0x100 * (rdi)) :\
++						(0x548 + 0x100 * (rdi)))
++#define CSID_RDI_IRQ_SUBSAMPLE_PERIOD(rdi)	(csid_is_lite(csid) ? (0x34C + 0x100 * (rdi)) :\
++						(0x54C + 0x100 * (rdi)))
+ 
+ #define REG_UPDATE_RDI			reg_update_rdi
+ 
+@@ -283,6 +285,13 @@
+ 
+ 	writel(val, csid->base + CSID_RDI_CFG1(vc));
+ 
++	/* One interrupt per frame, as mainline's driver sets. */
++	val = 0;
++	writel(val, csid->base + CSID_RDI_IRQ_SUBSAMPLE_PERIOD(vc));
++
++	val = 1;
++	writel(val, csid->base + CSID_RDI_IRQ_SUBSAMPLE_PATTERN(vc));
++
+ 	val = 0;
+ 	writel(val, csid->base + CSID_RDI_CTRL(vc));
+ 
+--- a/camss-vfe-690.c
++++ b/camss-vfe-690.c
+@@ -81,6 +81,16 @@
+ 	/* TOP CORE CFG */
+ 	writel(0x600000, vfe->base + VFE_TOP_CORE_CFG);
+ 
++	/* no dropped frames, one irq per frame (as mainline's driver sets; the lite
++	 * units come out of reset dropping every frame) */
++	writel(0, vfe->base + VFE_BUS_WM_FRAMEDROP_PERIOD(wm));
++	writel(1, vfe->base + VFE_BUS_WM_FRAMEDROP_PATTERN(wm));
++	writel(0, vfe->base + VFE_BUS_WM_IRQ_SUBSAMPLE_PERIOD(wm));
++	writel(1, vfe->base + VFE_BUS_WM_IRQ_SUBSAMPLE_PATTERN(wm));
++
++	writel(1, vfe->base + VFE_BUS_WM_MMU_PREFETCH_CFG(wm));
++	writel(0xFFFFFFFF, vfe->base + VFE_BUS_WM_MMU_PREFETCH_MAX_OFFSET(wm));
++
+ 	/* Enable WM in frame based mode */
+ 	writel(WM_CFG_EN | WM_CFG_MODE, vfe->base + VFE_BUS_WM_CFG(wm));
+ }
+--- a/camss.c
++++ b/camss.c
+@@ -1950,12 +1950,10 @@
+ 	{
+ 		.regulators = { "vdda-phy", "vdda-pll" },
+ 
+-		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+-			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx" },
+ 		.clock_rate = {
+-			{ 0, 0, 400000000, 400000000, 0},
+-			{ 0, 0, 400000000, 480000000, 0}
++			{ 400000000, 480000000 },
++			{ 400000000, 480000000 }
+ 		},
+ 
+ 		.reg = { "csid_lite0" },
+@@ -1971,12 +1969,10 @@
+ 	{
+ 		.regulators = { "vdda-phy", "vdda-pll" },
+ 
+-		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+-			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx" },
+ 		.clock_rate = {
+-			{ 0, 0, 400000000, 400000000, 0},
+-			{ 0, 0, 400000000, 480000000, 0}
++			{ 400000000, 480000000 },
++			{ 400000000, 480000000 }
+ 		},
+ 
+ 		.reg = { "csid_lite1" },
+@@ -1992,12 +1988,10 @@
+ 	{
+ 		.regulators = { "vdda-phy", "vdda-pll" },
+ 
+-		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+-			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx" },
+ 		.clock_rate = {
+-			{ 0, 0, 400000000, 400000000, 0},
+-			{ 0, 0, 400000000, 480000000, 0}
++			{ 400000000, 480000000 },
++			{ 400000000, 480000000 }
+ 		},
+ 
+ 		.reg = { "csid_lite2" },
+@@ -2013,12 +2007,10 @@
+ 	{
+ 		.regulators = { "vdda-phy", "vdda-pll" },
+ 
+-		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+-			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx" },
+ 		.clock_rate = {
+-			{ 0, 0, 400000000, 400000000, 0},
+-			{ 0, 0, 400000000, 480000000, 0}
++			{ 400000000, 480000000 },
++			{ 400000000, 480000000 }
+ 		},
+ 
+ 		.reg = { "csid_lite3" },
+@@ -2034,12 +2026,10 @@
+ 	{
+ 		.regulators = { "vdda-phy", "vdda-pll" },
+ 
+-		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+-			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx" },
+ 		.clock_rate = {
+-			{ 0, 0, 400000000, 400000000, 0},
+-			{ 0, 0, 400000000, 480000000, 0}
++			{ 400000000, 480000000 },
++			{ 400000000, 480000000 }
+ 		},
+ 
+ 		.reg = { "csid_lite4" },
+@@ -2129,13 +2119,17 @@
+ 
+ 		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+ 			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++			   "vfe_lite", "cpas_ahb", "gcc_axi_hf",
++			   "camnoc_axi"},
+ 		.clock_rate = {
+ 			{ 0, 0, 0, 0  },
+ 			{ 300000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 480000000, 600000000, 600000000, 600000000 },
++			{ 0 },
++			{ 0 },
++			{ 400000000 },
+ 		},
+ 		.reg = { "vfe_lite0" },
+ 		.interrupt = { "vfe-lite0" },
+@@ -2153,13 +2147,17 @@
+ 
+ 		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+ 			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++			   "vfe_lite", "cpas_ahb", "gcc_axi_hf",
++			   "camnoc_axi"},
+ 		.clock_rate = {
+ 			{ 0, 0, 0, 0  },
+ 			{ 300000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 480000000, 600000000, 600000000, 600000000 },
++			{ 0 },
++			{ 0 },
++			{ 400000000 },
+ 		},
+ 		.reg = { "vfe_lite1" },
+ 		.interrupt = { "vfe-lite1" },
+@@ -2177,13 +2175,17 @@
+ 
+ 		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+ 			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++			   "vfe_lite", "cpas_ahb", "gcc_axi_hf",
++			   "camnoc_axi"},
+ 		.clock_rate = {
+ 			{ 0, 0, 0, 0  },
+ 			{ 300000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 480000000, 600000000, 600000000, 600000000 },
++			{ 0 },
++			{ 0 },
++			{ 400000000 },
+ 		},
+ 		.reg = { "vfe_lite2" },
+ 		.interrupt = { "vfe-lite2" },
+@@ -2201,13 +2203,17 @@
+ 
+ 		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+ 			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++			   "vfe_lite", "cpas_ahb", "gcc_axi_hf",
++			   "camnoc_axi"},
+ 		.clock_rate = {
+ 			{ 0, 0, 0, 0  },
+ 			{ 300000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 480000000, 600000000, 600000000, 600000000 },
++			{ 0 },
++			{ 0 },
++			{ 400000000 },
+ 		},
+ 		.reg = { "vfe_lite3" },
+ 		.interrupt = { "vfe-lite3" },
+@@ -2225,13 +2231,17 @@
+ 
+ 		.clock = { "cpas_vfe_lite", "vfe_lite_ahb",
+ 			   "vfe_lite_csid", "vfe_lite_cphy_rx",
+-			   "vfe_lite"},
++			   "vfe_lite", "cpas_ahb", "gcc_axi_hf",
++			   "camnoc_axi"},
+ 		.clock_rate = {
+ 			{ 0, 0, 0, 0  },
+ 			{ 300000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 400000000, 400000000, 400000000, 400000000 },
+ 			{ 480000000, 600000000, 600000000, 600000000 },
++			{ 0 },
++			{ 0 },
++			{ 400000000 },
+ 		},
+ 		.reg = { "vfe_lite4" },
+ 		.interrupt = { "vfe-lite4" },
