@@ -21,6 +21,10 @@ something was not checked, it says so.
   fault and what it looks like.
 - Link frequency, bit depth and frame rate are settings.
   [docs/LINK-RATES.md](docs/LINK-RATES.md) has the measured table.
+- Two IMX477s can run in hardware sync: one wire between the camera boards, two
+  settings, off by default. Their frames then start 12 µs apart on average instead of
+  up to half a frame apart. [docs/SYNC.md](docs/SYNC.md) has the how-to and the
+  measurements.
 - The frame server here is a preview tool: it turns about 4 full-size frames a second
   into JPEGs on the processor. The 30 raw frames a second reach memory; a program that
   turns all of them into colour is not part of this repository.
@@ -46,8 +50,8 @@ Other kernel versions, other camera boards and other sensors were not tried.
 | [`devicetree/`](devicetree) | `make-camera-dtb.py` writes a device tree with your cameras on the open drivers. `41_ventunoq_camera` is the GRUB entry that loads it. |
 | [`capture/`](capture) | `vq-camera.c`: raw frames in, exposure control, colour, JPEG out. Also converts a saved raw file. |
 | [`server/`](server) | `ventunoq-camera.py`: JPEG frames over HTTP, on demand. Its systemd unit. |
-| [`tools/`](tools) | Frame-count and timing tests, a safe driver reload, an I2C bus rescue. |
-| [`docs/`](docs) | [INSTALL](docs/INSTALL.md), [REFERENCE](docs/REFERENCE.md) (how it works, checks, faults), [LINK-RATES](docs/LINK-RATES.md) (what was measured). |
+| [`tools/`](tools) | Frame-count, timing and sync tests, a safe driver reload, an I2C bus rescue. |
+| [`docs/`](docs) | [INSTALL](docs/INSTALL.md), [REFERENCE](docs/REFERENCE.md) (how it works, checks, faults), [LINK-RATES](docs/LINK-RATES.md) (what was measured), [SYNC](docs/SYNC.md) (hardware sync between IMX477s). |
 | [`qualcomm-stack/`](qualcomm-stack) | The earlier work on the stock Qualcomm stack. See below. |
 
 ## If you stay on Qualcomm's stack
@@ -80,8 +84,8 @@ Measured on this board with the stock packages:
   others, and they compile, but none was booted.
 - Four data lanes. The connectors carry four; every camera board tested uses two, and
   both sensor drivers take two only.
-- Sync between cameras. They free-run; measured offsets are in
-  [docs/LINK-RATES.md](docs/LINK-RATES.md#timing-between-cameras).
+- Sync with more than one sink, or in any mode other than 4056×3040, 10-bit, 30 a
+  second ([docs/SYNC.md](docs/SYNC.md#not-known) lists what else is open).
 - Runs longer than ten minutes, heat in a closed case.
 - Picture tuning: lens shading, denoise, sharpening, a colour matrix for each lens.
 - The IMX708's HDR mode.

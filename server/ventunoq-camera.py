@@ -21,6 +21,13 @@ combination gives):
 VQ_CAM_PICTURE_FPS is a different thing: how many of those frames a second this
 server turns into JPEGs.
 
+VQ_CAM_SYNC puts cameras in hardware sync: one sensor (the source) sends a pulse at
+the start of every frame on its XVS pin, the others (the sinks) start their frames on
+it. The pins are joined by a wire between the camera boards (docs/SYNC.md). It is off
+by default. The pictures this server hands out are still picked by each camera for
+itself, so two JPEGs are not a pair from the same instant; every frame's kernel
+timestamp is in X-Frame-Monotonic-Us.
+
     GET /health                       liveness, no camera work
     GET /status                       the cameras this server offers, and their state
     GET /frame.jpg?camera=<id>        the newest JPEG (starts the stream if needed)
@@ -101,6 +108,29 @@ HEIGHT = int(os.getenv("VQ_CAM_HEIGHT", "0"))
 # running at once (2026-12-13): connector 0 through csid1/vfe1, connector 1 through
 # csid0/vfe0, connector 2 through csid2/vfe2 (one of the small "lite" pairs).
 ROUTES = {0: (1, 1), 1: (0, 0), 2: (2, 2)}
+# Hardware sync between IMX477s, as "<source connector>:<sink connector>[,<sink>...]", or
+# "off" (the default). It needs two things done first, both in docs/SYNC.md: the cameras'
+# XVS pads wired together, and a device tree whose source sensor node says
+# `trigger-mode = <1>` (devicetree/make-camera-dtb.py --sync).
+#
+# What sync means here, all measured 2026-12-14 (docs/SYNC.md):
+#   - A sink delivers frames only while the source streams, so asking for a sink's
+#     picture starts the source too and keeps it running.
+#   - A sink's frame-length setting is SYNC_SINK_LINES lines shorter than the source's.
+#     Only the blank gap after the picture is shorter; the picture is the same size and
+#     the sink runs at the source's rate. With equal settings the sink skips a frame
+#     about every 30 s; longer, it gets almost none.
+#   - A sink copies the source's exposure time and gain, so both expose for the same time.
+SYNC = os.getenv("VQ_CAM_SYNC", "off").strip().lower()
+SYNC_SINK_LINES = 2
+# The imx477 driver's sync switch for sensors whose device-tree node has no
+# `trigger-mode`: 0 = runs by itself, 2 = sink. The driver reads it at every stream start.
+TRIGGER_MODE_PARAM = "/sys/module/imx477/parameters/trigger_mode"
+# Which processor core handles each decoder's interrupt (msm_csidN -> core). The kernel
+# stamps a frame's time in that interrupt. Left alone, all of them run on core 0, one
+# after the other, and when two frames end together (cameras in sync) the second one's
+# timestamp is about 0.65 ms late (measured 2026-12-14). Cores 0 to 3 are the fast ones.
+CSID_IRQ_CORE = {0: 1, 1: 2, 2: 3}
 # How the sensors run. Three settings, the same for every camera.
 #
 # The fastest link frequency a camera may use, in MHz, or "max". Each camera takes the
@@ -164,6 +194,7 @@ class CapturePath:
     bits: int  # raw bit depth in use
     sensor_fps: float  # frames a second the sensor delivers
     sensor_fps_max: float  # the most this link and bit depth can carry at this size
+    vblank: int  # vertical blanking set, in lines (frame length = height + this)
 
 
 def parse_cameras(spec: str) -> list[CameraConfig]:
@@ -186,8 +217,37 @@ def parse_cameras(spec: str) -> list[CameraConfig]:
     return cameras
 
 
-def read_multipart_jpeg(stream: BinaryIO) -> Optional[bytes]:
-    """Read the next part from a multipartmux stream. None at end of stream."""
+def parse_sync(spec: str, cameras: list[CameraConfig]) -> tuple[Optional[int], tuple[int, ...]]:
+    """The sync setting as (source connector, sink connectors); (None, ()) for "off"."""
+    if spec in ("", "off"):
+        return None, ()
+    match = re.fullmatch(r"(\d+):(\d+(?:,\d+)*)", spec)
+    if not match:
+        raise ValueError(f"VQ_CAM_SYNC is {spec!r}, want 'off' or 'source:sink[,sink]', "
+                         "for example '0:1'")
+    source = int(match.group(1))
+    sinks = tuple(int(n) for n in match.group(2).split(","))
+    by_index = {cam.index: cam for cam in cameras}
+    for index in (source, *sinks):
+        if index not in by_index:
+            raise ValueError(f"VQ_CAM_SYNC names connector {index}, which has no camera (or VQ_CAMERAS leaves it out)")
+        if by_index[index].sensor != "imx477":
+            raise ValueError(f"VQ_CAM_SYNC names connector {index}, a {by_index[index].sensor}; "
+                             "only the imx477 driver has hardware sync")
+    if source in sinks or len(set(sinks)) != len(sinks):
+        raise ValueError(f"VQ_CAM_SYNC {spec!r} names a connector twice")
+    # With sync on, the driver makes every IMX477 a sink unless its device-tree node says
+    # otherwise, so one that is left out would wait for a pulse it never gets.
+    for cam in cameras:
+        if cam.sensor == "imx477" and cam.index != source and cam.index not in sinks:
+            raise ValueError(f"{cam.camera_id} is an IMX477 that VQ_CAM_SYNC {spec!r} leaves out; "
+                             "with sync on every IMX477 is the source or a sink")
+    return source, sinks
+
+
+def read_multipart_jpeg(stream: BinaryIO) -> Optional[tuple[bytes, int]]:
+    """Read the next part from the capture program's stream: (JPEG, the frame's kernel
+    timestamp in microseconds). None at end of stream."""
     marker = b"--" + BOUNDARY
     while True:
         line = stream.readline()
@@ -196,6 +256,7 @@ def read_multipart_jpeg(stream: BinaryIO) -> Optional[bytes]:
         if line.strip() == marker:
             break
     length = -1
+    monotonic_us = 0
     while True:
         line = stream.readline()
         if not line:
@@ -206,12 +267,14 @@ def read_multipart_jpeg(stream: BinaryIO) -> Optional[bytes]:
         name, _, value = text.partition(b":")
         if name.strip().lower() == b"content-length":
             length = int(value.strip())
+        elif name.strip().lower() == b"x-monotonic-us":
+            monotonic_us = int(value.strip())
     if length <= 0:
         return None
     data = stream.read(length)
     if len(data) != length:
         return None
-    return data
+    return data, monotonic_us
 
 
 def detect_cameras() -> str:
@@ -270,6 +333,7 @@ def check_settings(cameras: list[CameraConfig]) -> None:
         if len(cam.colour_matrix.split(",")) != 9:
             raise ValueError("the colour matrix needs nine numbers")
     wb_argument()
+    parse_sync(SYNC, cameras)
     if BITS not in (10, 12):
         raise ValueError(f"VQ_CAM_BITS is {BITS}, want 10 or 12")
     if LINK_MHZ != "max" and not LINK_MHZ.isdigit():
@@ -340,12 +404,17 @@ def set_link(config: CameraConfig, subdev: str) -> int:
     return mhz
 
 
-def set_sensor_fps(config: CameraConfig, subdev: str, link_mhz: int, bits: int) -> tuple[float, float]:
+def set_sensor_fps(config: CameraConfig, subdev: str, link_mhz: int, bits: int,
+                   shorter_by: int = 0) -> tuple[float, float, int]:
     """Set the frame length so the sensor delivers SENSOR_FPS frames a second, or the next
-    usual rate below if the link cannot carry that many. Returns (rate set, most possible).
+    usual rate below if the link cannot carry that many. Returns (rate set, most possible,
+    vertical blanking set).
 
     frames a second = pixel rate / (line length x frame length); the line length is fixed
-    by the link frequency and bit depth, the frame length is height + vertical blanking."""
+    by the link frequency and bit depth, the frame length is height + vertical blanking.
+
+    shorter_by: lines to take off the frame length (a sync sink; its rate is then the
+    source's, whatever its own frame length says)."""
     width, height = config.size
     controls = sensor_controls(subdev)
     pixel_rate = controls["pixel_rate"]["value"]
@@ -362,15 +431,65 @@ def set_sensor_fps(config: CameraConfig, subdev: str, link_mhz: int, bits: int) 
             fps, SENSOR_FPS)
     frame_length = round(pixel_rate / (line_length * fps))
     vblank = min(max(frame_length - height, blanking["min"]), blanking["max"])
+    rate = pixel_rate / (line_length * (height + vblank))
+    if shorter_by:
+        if vblank - shorter_by < blanking["min"]:
+            raise RuntimeError(
+                f"{config.camera_id}: a sync sink needs a frame {shorter_by} lines shorter than the "
+                f"source's, and at {rate:.2f} frames a second there is no room for that; "
+                "lower VQ_CAM_SENSOR_FPS")
+        vblank -= shorter_by
     _run(["v4l2-ctl", "-d", subdev, "-c", f"vertical_blanking={vblank}"])
-    return pixel_rate / (line_length * (height + vblank)), fps_max
+    return rate, fps_max, vblank
 
 
-def configure_camera(config: CameraConfig) -> CapturePath:
+def device_tree_trigger_mode(subdev: str) -> Optional[int]:
+    """The `trigger-mode` in the sensor's device-tree node (1 = sync source, 2 = sink), or
+    None when the node has none."""
+    node = os.path.realpath(f"/sys/class/video4linux/{os.path.basename(subdev)}/device/of_node")
+    try:
+        with open(os.path.join(node, "trigger-mode"), "rb") as handle:
+            return int.from_bytes(handle.read(), "big")
+    except OSError:
+        return None
+
+
+def set_trigger_mode(value: int) -> None:
+    """Set the imx477 driver's sync switch (TRIGGER_MODE_PARAM)."""
+    with open(TRIGGER_MODE_PARAM, "w") as handle:
+        handle.write(str(value))
+
+
+def pin_csid_interrupt(csid: int) -> None:
+    """Put the decoder's interrupt on its own core (CSID_IRQ_CORE)."""
+    core = CSID_IRQ_CORE.get(csid)
+    if core is None:
+        return
+    name = f"isp_msm_csid{csid}"
+    try:
+        with open("/proc/interrupts") as handle:
+            numbers = [line.split(":")[0].strip() for line in handle if line.split()[-1].endswith(name)]
+        if not numbers:
+            LOG.warning("no interrupt named %s; its frame timestamps may be late", name)
+            return
+        path = f"/proc/irq/{numbers[0]}/smp_affinity_list"
+        with open(path) as handle:
+            if handle.read().strip() == str(core):
+                return
+        with open(path, "w") as handle:
+            handle.write(str(core))
+        LOG.info("interrupt %s (%s) now on core %d", numbers[0], name, core)
+    except OSError as exc:
+        LOG.warning("could not put the interrupt of %s on core %d: %s", name, core, exc)
+
+
+def configure_camera(config: CameraConfig, sync_role: str = "") -> CapturePath:
     """Route the camera's connector to its capture node, pick the link frequency, set
     the sensor mode on every stage and set the frame rate. The settings are kept by the
     kernel until the drivers reload, so this runs before every stream start and costs
-    well under a second."""
+    well under a second.
+
+    sync_role: "" (the camera runs by itself), "source" or "sink" (hardware sync)."""
     index = config.index
     width, height = config.size
     csid, vfe = ROUTES[index]
@@ -405,13 +524,30 @@ def configure_camera(config: CameraConfig) -> CapturePath:
     video = _run(["media-ctl", "-d", media, "-e", f"msm_vfe{vfe}_video0"]).strip()
     _run(["v4l2-ctl", "-d", video,
           f"--set-fmt-video=width={width},height={height},pixelformat={fourcc}"])
-    sensor_fps, sensor_fps_max = set_sensor_fps(config, subdev, link_mhz, bits)
+    in_tree = device_tree_trigger_mode(subdev)
+    if sync_role == "source" and in_tree != 1:
+        raise RuntimeError(
+            f"{config.camera_id} is set as the sync source, but its device-tree node has "
+            f"trigger-mode {in_tree}; it must be 1 (devicetree/make-camera-dtb.py --sync, docs/SYNC.md)")
+    if sync_role == "sink":
+        if in_tree not in (None, 2):
+            raise RuntimeError(
+                f"{config.camera_id} is set as a sync sink, but its device-tree node has "
+                f"trigger-mode {in_tree}")
+        if in_tree is None:
+            set_trigger_mode(2)
+    sensor_fps, sensor_fps_max, vblank = set_sensor_fps(
+        config, subdev, link_mhz, bits, SYNC_SINK_LINES if sync_role == "sink" else 0)
+    pin_csid_interrupt(csid)
     return CapturePath(video=video, sensor=subdev, link_mhz=link_mhz, bits=bits,
-                       sensor_fps=sensor_fps, sensor_fps_max=sensor_fps_max)
+                       sensor_fps=sensor_fps, sensor_fps_max=sensor_fps_max, vblank=vblank)
 
 
-def capture_args(config: CameraConfig, path: CapturePath) -> list[str]:
-    return [
+def capture_args(config: CameraConfig, path: CapturePath,
+                 source: Optional[CapturePath] = None) -> list[str]:
+    """The capture program's command line. source: the sync source's path when this
+    camera is a sink; it then copies that sensor's exposure and gain."""
+    args = [
         CAPTURE_BIN,
         "--device", path.video,
         "--sensor", path.sensor,
@@ -419,6 +555,10 @@ def capture_args(config: CameraConfig, path: CapturePath) -> list[str]:
         "--quality", str(JPEG_QUALITY),
         "--wb", wb_argument(),
         "--ccm", config.colour_matrix,
+    ]
+    if source is not None:
+        return args + ["--follow", source.sensor]
+    return args + [
         "--target", f"{EXPOSURE_TARGET:g}",
         # Exposure is counted in lines, and a line's duration follows the link frequency
         # and bit depth, so each combination remembers its own.
@@ -430,6 +570,10 @@ def capture_args(config: CameraConfig, path: CapturePath) -> list[str]:
 class CameraStream:
     def __init__(self, config: CameraConfig) -> None:
         self.config = config
+        # Hardware sync: "" (runs by itself), "source" or "sink"; a sink knows its source.
+        self.sync_role = ""
+        self.sync_source: Optional["CameraStream"] = None
+        self._monotonic_us = 0
         self._device = ""
         self._path: Optional[CapturePath] = None
         self._cond = threading.Condition()
@@ -457,18 +601,32 @@ class CameraStream:
             self._error = ""
             self._started_at = time.monotonic()
             self._starts_total += 1
-        path = configure_camera(self.config)
+        path = configure_camera(self.config, self.sync_role)
+        source_path = None
+        if self.sync_source is not None:
+            source_path = self.sync_source._path
+            if source_path is None or (source_path.link_mhz, source_path.bits) != (path.link_mhz, path.bits):
+                raise RuntimeError(
+                    f"sync source {self.sync_source.config.camera_id} does not run at this "
+                    f"camera's link frequency and bit depth ({path.link_mhz} MHz, {path.bits}-bit)")
+            if path.vblank != source_path.vblank - SYNC_SINK_LINES:
+                raise RuntimeError(
+                    f"frame length is not {SYNC_SINK_LINES} lines under the sync source's "
+                    f"(vertical blanking {path.vblank} against {source_path.vblank})")
         self._device = path.video
         self._path = path
         proc = subprocess.Popen(
-            capture_args(self.config, path),
+            capture_args(self.config, path, source_path),
             stdout=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
         self._proc = proc
-        LOG.info("%s: stream started (pid %d): %d MHz, %d-bit, %.2f frames a second",
-                 self.config.camera_id, proc.pid, path.link_mhz, path.bits, path.sensor_fps)
+        LOG.info("%s: stream started (pid %d): %d MHz, %d-bit, %.2f frames a second%s",
+                 self.config.camera_id, proc.pid, path.link_mhz, path.bits, path.sensor_fps,
+                 {"source": "; sync source",
+                  "sink": f"; sync sink of {self.sync_source.config.camera_id}"
+                  if self.sync_source else ""}.get(self.sync_role, ""))
         threading.Thread(
             target=self._read_frames,
             args=(proc,),
@@ -480,13 +638,15 @@ class CameraStream:
         assert proc.stdout is not None
         try:
             while True:
-                jpeg = read_multipart_jpeg(proc.stdout)
-                if jpeg is None:
+                part = read_multipart_jpeg(proc.stdout)
+                if part is None:
                     break
+                jpeg, monotonic_us = part
                 with self._cond:
                     if self._proc is not proc:
                         break
                     self._jpeg = jpeg
+                    self._monotonic_us = monotonic_us
                     self._sequence += 1
                     self._frames_total += 1
                     self._frame_at = time.monotonic()
@@ -526,8 +686,9 @@ class CameraStream:
 
     # -- requests ----------------------------------------------------------
 
-    def get_frame(self) -> tuple[bytes, int, float]:
-        """Newest frame as (jpeg, sequence, age in seconds). Starts the stream."""
+    def keep_running(self) -> Optional[subprocess.Popen]:
+        """Count this as a request (it holds off the idle stop) and start the stream if
+        it is not running. Returns the capture process."""
         with self._lifecycle:
             self._last_request = time.monotonic()
             if not self._running():
@@ -540,7 +701,21 @@ class CameraStream:
                         self._error = message
                     LOG.error("%s: %s", self.config.camera_id, message)
                     raise RuntimeError(message) from exc
-            proc = self._proc
+            return self._proc
+
+    def get_frame(self) -> tuple[bytes, int, float, int]:
+        """Newest frame as (jpeg, sequence, age in seconds, the frame's kernel timestamp
+        in microseconds). Starts the stream."""
+        if self.sync_source is not None:
+            # A sink gets frames only while its source streams.
+            try:
+                self.sync_source.keep_running()
+            except RuntimeError as exc:
+                message = f"sync source {self.sync_source.config.camera_id}: {exc}"
+                with self._cond:
+                    self._error = message
+                raise RuntimeError(message) from exc
+        proc = self.keep_running()
         deadline = time.monotonic() + FIRST_FRAME_TIMEOUT_S
         with self._cond:
             while self._jpeg is None:
@@ -549,7 +724,8 @@ class CameraStream:
                     break
                 self._cond.wait(timeout=min(remaining, 0.5))
             if self._jpeg is not None:
-                return self._jpeg, self._sequence, time.monotonic() - self._frame_at
+                return (self._jpeg, self._sequence, time.monotonic() - self._frame_at,
+                        self._monotonic_us)
         if proc is not None and proc.poll() is not None:
             message = "camera capture exited with code %s before the first frame" % proc.returncode
         else:
@@ -605,6 +781,14 @@ class CameraStream:
                 "sensor_fps": round(path.sensor_fps, 2) if path else None,
                 "sensor_fps_max": round(path.sensor_fps_max, 2) if path else None,
                 "sensor_fps_setting": SENSOR_FPS,
+                # Hardware sync: null (runs by itself), "source" or "sink", and for a
+                # sink the camera it follows.
+                "sync_role": self.sync_role or None,
+                "sync_source": (
+                    self.sync_source.config.camera_id if self.sync_source else None),
+                # The newest picture's frame: the kernel's timestamp, microseconds on
+                # this board's monotonic clock.
+                "last_frame_monotonic_us": self._monotonic_us or None,
                 "picture_fps": PICTURE_FPS,
                 "white_balance_gains": WB_GAINS,
                 "exposure_target": EXPOSURE_TARGET,
@@ -671,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(404, {"ok": False, "error": f"unknown camera {wanted!r}"})
                 return
             try:
-                jpeg, sequence, age_s = stream.get_frame()
+                jpeg, sequence, age_s, monotonic_us = stream.get_frame()
             except RuntimeError as exc:
                 self._send_json(503, {"ok": False, "error": str(exc)})
                 return
@@ -682,6 +866,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "X-Frame-Sequence": str(sequence),
                     "X-Frame-Age-Ms": str(int(age_s * 1000)),
+                    "X-Frame-Monotonic-Us": str(monotonic_us),
                 },
             )
             return
@@ -698,6 +883,18 @@ def main() -> int:
     check_settings(cameras)  # a bad setting stops the service here, not at the first frame
     os.makedirs(STATE_DIR, exist_ok=True)
     streams = {cam.camera_id: CameraStream(cam) for cam in cameras}
+    sync_source, sync_sinks = parse_sync(SYNC, cameras)
+    by_index = {stream.config.index: stream for stream in streams.values()}
+    if sync_source is not None:
+        by_index[sync_source].sync_role = "source"
+        for index in sync_sinks:
+            by_index[index].sync_role = "sink"
+            by_index[index].sync_source = by_index[sync_source]
+    else:
+        try:
+            set_trigger_mode(0)  # no IMX477 waits for a pulse
+        except OSError as exc:
+            LOG.warning("could not set %s to 0: %s", TRIGGER_MODE_PARAM, exc)
     Handler.streams = streams
     Handler.token = os.getenv("VQ_CAM_TOKEN", "")
 
@@ -726,10 +923,13 @@ def main() -> int:
 
     LOG.info(
         "serving %s on http://%s:%d (sensors: link %s MHz, %d-bit, %g frames a second; "
+        "hardware sync %s; "
         "up to %g pictures a second, idle stop %.0f s, white balance %s, exposure target %g)",
         ", ".join(f"{cam.camera_id} {cam.size[0]}x{cam.size[1]}" for cam in cameras),
-        BIND, PORT, LINK_MHZ, BITS, SENSOR_FPS, PICTURE_FPS, IDLE_STOP_S, WB_GAINS,
-        EXPOSURE_TARGET,
+        BIND, PORT, LINK_MHZ, BITS, SENSOR_FPS,
+        "off" if sync_source is None else
+        f"CAMERA{sync_source} -> " + ", ".join(f"CAMERA{n}" for n in sync_sinks),
+        PICTURE_FPS, IDLE_STOP_S, WB_GAINS, EXPOSURE_TARGET,
     )
     try:
         httpd.serve_forever()

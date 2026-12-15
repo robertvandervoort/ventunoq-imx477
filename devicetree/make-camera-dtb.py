@@ -8,7 +8,7 @@ or imx708. The kernel has no runtime overlays (CONFIG_OF_OVERLAY is unset), so t
 is a whole tree that GRUB loads with `devicetree` (41_ventunoq_camera).
 
 Usage: sudo ./make-camera-dtb.py --camera0 imx477 [--camera1 imx477] [--camera2 imx708]
-                                 [--base in.dtb] [--out out.dtb]
+                                 [--sync SOURCE,SINK[,SINK]] [--base in.dtb] [--out out.dtb]
 
   --cameraN MODEL   the sensor on connector CAMERAn: imx477 or imx708. Name only the
                     connectors that have a camera plugged in.
@@ -17,6 +17,9 @@ Usage: sudo ./make-camera-dtb.py --camera0 imx477 [--camera1 imx477] [--camera2 
                     then saved under that name. The base must be a tree without the
                     cameras, so the first run has to happen on the stock boot entry.
   --out FILE        default /boot/ventunoq-camera/monaco-camera.dtb
+  --sync LIST       hardware sync between IMX477s whose XVS pads are wired together
+                    (../docs/SYNC.md), for example --sync 0,1. The first connector is
+                    the source. Leave it out for no sync.
 
 What it adds, for each connector named:
 
@@ -33,12 +36,20 @@ What it adds, for each connector named:
   - CAMERA0 and CAMERA1: the connector's second control pin held high (TLMM 24, TLMM 41;
     "CAM_CUSTOM1" and "CAM_CUSTOM2" in Qualcomm's tree). Measured: low, no frame arrives;
     high, frames arrive.
+  - With --sync: the source's sensor node gets `trigger-mode = <1>`, so the imx477 driver
+    makes it drive a pulse on XVS at every frame start. The sinks get no property: they
+    follow the imx477 module parameter `trigger_mode` (0 = run alone, 2 = sink), which the
+    frame server sets, so sync can be switched off without a new tree. The power switches
+    of every connector in the list stay on from boot (`regulator-always-on`): a camera
+    board without power pulls XVS down and takes the pulse away from the others
+    (Raspberry Pi's HQ camera documentation, "always-on").
 
 The kernel must not load Qualcomm's camera driver on this tree (both claim the same
 hardware): 41_ventunoq_camera passes module_blacklist=camera_qcs8300.
 
-Booted and measured: IMX477 on CAMERA0 and CAMERA1 with IMX708 on CAMERA2. Other
-combinations produce a tree that compiles; they were not booted. See ../docs/INSTALL.md.
+Booted and measured: IMX477 on CAMERA0 and CAMERA1 with IMX708 on CAMERA2, without
+sync and with --sync 0,1. Other combinations produce a tree that compiles; they were not
+booted. See ../docs/INSTALL.md.
 """
 
 import argparse
@@ -89,10 +100,24 @@ def main() -> int:
                             help=f"sensor on connector CAMERA{n}: imx477 or imx708")
     parser.add_argument("--base", help=f"tree to start from (default {BASE}, else the running tree)")
     parser.add_argument("--out", default=OUT, help=f"default {OUT}")
+    parser.add_argument("--sync", metavar="SOURCE,SINK[,SINK]",
+                        help="IMX477 connectors with XVS wired together; the first is the source")
     args = parser.parse_args()
     models = {n: getattr(args, f"camera{n}") for n in (0, 1, 2)}
     if not any(models.values()):
         parser.error("name at least one camera, for example --camera0 imx477")
+    sync: tuple[int, ...] = ()
+    if args.sync:
+        if not re.fullmatch(r"[012](,[012])+", args.sync):
+            parser.error("--sync wants two or three connector numbers, for example 0,1")
+        sync = tuple(int(n) for n in args.sync.split(","))
+        if len(set(sync)) != len(sync):
+            parser.error("--sync names a connector twice")
+        for n in sync:
+            if models[n] != "imx477":
+                parser.error(f"--sync names CAMERA{n}, which is not given as --camera{n} imx477; "
+                             "only the imx477 driver has hardware sync")
+    source = sync[0] if sync else None
     dst = args.out
     src = args.base or (BASE if os.path.exists(BASE) else "/sys/firmware/fdt")
     s = read_base(src)
@@ -138,9 +163,11 @@ def main() -> int:
         "imx708": (("vana1", "vana2", "vdig", "vddl"), "inclk"),
     }
 
-    def sensor(model: str, power: str, own: str, remote: str, tabs: str) -> str:
+    def sensor(model: str, power: str, own: str, remote: str, tabs: str, connector: int) -> str:
         supplies, clock_name = SENSORS[model]
         props = [f"clocks = <{ph_clk}>;"]
+        if connector == source:
+            props.append("trigger-mode = <0x01>;")
         if clock_name:
             props.append(f'clock-names = "{clock_name}";')
         props += [f"{name}-supply = <{power}>;" for name in supplies]
@@ -202,7 +229,7 @@ camera@1a {{
         bus = block[i:j]
         bus, n = re.subn(r"clock-frequency = <[^>]*>;", f"clock-frequency = <{I2C_HZ}>;", bus)
         assert n == 1
-        bus += "\n" + sensor(models[1], ph_pwr1, ph_s1, ph_c1, "\t\t\t\t")
+        bus += "\n" + sensor(models[1], ph_pwr1, ph_s1, ph_c1, "\t\t\t\t", 1)
         block = block[:i] + bus + block[j:]
         s = s[:a] + block + s[b:]
 
@@ -241,9 +268,9 @@ camera@1a {{
 
     a, b = node_span(s, "\t\tcci@ac14000 {\n")
     cci0 = cci("ac13000", "0x1cc", 0x04, f"{scl0_on} {sda0_on}", f"{scl0_off} {sda0_off}",
-               sensor(models[0], ph_pwr0, ph_s0, ph_c0, chr(9) * 4)) if models[0] else ""
+               sensor(models[0], ph_pwr0, ph_s0, ph_c0, chr(9) * 4, 0)) if models[0] else ""
     cci2 = cci("ac15000", "0x28b", 0x08, cci2_on, cci2_off,
-               sensor(models[2], ph_pwr2, ph_s2, ph_c2, chr(9) * 4)) if models[2] else ""
+               sensor(models[2], ph_pwr2, ph_s2, ph_c2, chr(9) * 4, 2)) if models[2] else ""
     s = s[:b] + cci0 + cci2 + s[b:]
 
     # 4. Second control pin of each connector, held high from boot.
@@ -278,12 +305,13 @@ camera@1a {{
         if not models[n]:
             continue
         pinctrl = f'\n\t\tpinctrl-names = "default";\n\t\tpinctrl-0 = <{pins}>;' if pins else ""
+        always_on = "\t\tregulator-always-on;\n" if n in sync else ""
         extra += f"""
 
 \tcam{n}-power {{
 \t\tcompatible = "regulator-fixed";
 \t\tregulator-name = "cam{n}_power";
-\t\tgpio = <{tlmm} {pin:#04x} 0x00>;
+{always_on}\t\tgpio = <{tlmm} {pin:#04x} 0x00>;
 \t\tenable-active-high;
 \t\tstartup-delay-us = <300000>;{pinctrl}
 \t\tphandle = <{phandle}>;

@@ -132,7 +132,7 @@ brighter, cleaner picture.
 
 ## Timing between cameras
 
-The cameras free-run, each on its own crystal. Nothing lines up their frames. Measured
+Without hardware sync ([SYNC.md](SYNC.md)) the cameras free-run, each on its own crystal. Nothing lines up their frames. Measured
 with `tools/offset-test.py`, all three at 30 a second, 60 seconds, kernel timestamps:
 
 | Pair | Offset between frames | Drift over 60 s |
@@ -148,9 +148,9 @@ with `tools/offset-test.py`, all three at 30 a second, 60 seconds, kernel timest
 - The kernel's timestamps wobbled by at most 29 to 57 microseconds from frame to frame.
 - The timestamps follow the system clock. In the first minutes after a boot the time
   service is still correcting that clock, and counted rates read up to 0.2 % off.
-- The IMX477 has a sync pin (XVS) and the driver has the switch for it (`trigger_mode`).
-  The VENTUNO Q's camera connector carries no sync pin, so it would need a wire from
-  camera board to camera board. Not tried.
+- With hardware sync (one wire between the two IMX477 boards,
+  [SYNC.md](SYNC.md)), the two IMX477s' frames start 12 µs apart on average and never
+  more than 46 µs apart in ten minutes, against the 5.7 to 11.9 ms above.
 
 ## How it was measured
 

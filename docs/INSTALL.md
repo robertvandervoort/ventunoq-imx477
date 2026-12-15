@@ -63,6 +63,9 @@ sudo devicetree/make-camera-dtb.py --camera0 imx477 --camera1 imx477 --camera2 i
 - **Name only cameras that are plugged in.** By how the kernel works, a sensor that is in
   the tree but not on the connector should keep the whole camera driver from finishing its
   start, so no camera would work. Not tested.
+- Two IMX477s wired for hardware sync: add `--sync 0,1` (the first connector is the
+  source). Without the wire, leave it out. [SYNC.md](SYNC.md) has the wiring and the second
+  setting.
 - Booted and measured: IMX477 on CAMERA0 and CAMERA1 with an IMX708 on CAMERA2. An IMX708
   on CAMERA0 or CAMERA1, an IMX477 on CAMERA2 and single-camera trees were written and
   compile, but were not booted.

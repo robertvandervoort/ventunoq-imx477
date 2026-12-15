@@ -121,7 +121,10 @@ camera you name:
   link frequency in the script's `LINK_HZ` (IMX477: 450, 750, 900, 1050 MHz; IMX708: 450,
   960 MHz). The sensor drivers offer exactly those;
 - the connector's power switch as a regulator;
-- for CAMERA0 and CAMERA1, the second control pin held high.
+- for CAMERA0 and CAMERA1, the second control pin held high;
+- with `--sync`: `trigger-mode = <1>` on the source's sensor node, and
+  `regulator-always-on` on the power switch of every camera in the list
+  ([SYNC.md](SYNC.md)).
 
 `devicetree/41_ventunoq_camera` is the GRUB entry (id `ventunoq-camera`). It is the
 stock kernel line plus `devicetree` and `module_blacklist=camera_qcs8300`.
@@ -143,6 +146,11 @@ One process per running camera, started and stopped by the frame server.
 - Colour: black level (64 at 10 bit, 256 at 12 bit) → white balance → Malvar-He-Cutler
   demosaic → 3×3 colour matrix → sRGB curve → JPEG (libjpeg-turbo, OpenMP).
 - It exits with status 2 after 5 seconds without a frame.
+- With `--follow <sensor subdevice>` (a hardware-sync sink) it does no exposure control
+  of its own: it copies that sensor's exposure and gain every frame, and leaves out its
+  first 4 frames ([SYNC.md](SYNC.md)).
+- Each JPEG part carries the header `X-Monotonic-Us`: the kernel's timestamp of that
+  frame, microseconds on the board's monotonic clock.
 - It can also convert a saved raw file (`--file`). Its header lists every option.
 
 Cost: about 0.4 seconds of processor time for one full-size picture. With one camera
@@ -171,7 +179,11 @@ Routing, set up by the server with `media-ctl` before each start:
   request. Idle, the board carries no camera load.
 - First picture 0.7 to 2.4 seconds after a request from idle.
 - `/status` reports, per camera, how the sensor ran at its last start: `link_mhz`,
-  `bits`, `sensor_fps`, `sensor_fps_max`.
+  `bits`, `sensor_fps`, `sensor_fps_max`; and `sync_role`, `sync_source` and
+  `last_frame_monotonic_us`.
+- Each picture comes with the headers `X-Frame-Sequence`, `X-Frame-Age-Ms` and
+  `X-Frame-Monotonic-Us` (the frame's kernel timestamp, microseconds on the board's
+  monotonic clock). Use the timestamp to pair pictures from cameras in sync.
 
 ### Frame server settings
 
@@ -185,6 +197,7 @@ change.
 | `VQ_CAM_LINK_MHZ` | `max` | the fastest link frequency a camera may use, in MHz. Each camera takes the highest one its driver offers that is not above this |
 | `VQ_CAM_BITS` | 10 | raw bit depth, 10 or 12. The IMX708 is 10-bit only and stays at 10 |
 | `VQ_CAM_SENSOR_FPS` | 30 | frames a second the sensors deliver. If the link cannot carry that many, the camera runs at the next usual rate below (25, 20, 15, 10, 5) and `/status` says so |
+| `VQ_CAM_SYNC` | `off` | hardware sync between IMX477s, `source:sink`, for example `0:1`. Needs the wire and a tree made with `--sync` ([SYNC.md](SYNC.md)) |
 | `VQ_CAM_PICTURE_FPS` | 5 | most pictures a second to turn into JPEGs (a ceiling on load) |
 | `VQ_CAM_WB_GAINS` | `auto` | `auto` (grey world per frame) or fixed `r,g,b` gains |
 | `VQ_CAM_COLOUR_MATRIX` | not set: Raspberry Pi's matrix for each sensor, about 4600 K | nine numbers, row by row, used for every camera |

@@ -11,6 +11,8 @@
  *
  * Live:  vq-camera --device /dev/videoN --sensor /dev/v4l-subdevM [options]
  *        writes a multipart JPEG stream to stdout ("--vqframe" parts), log to stderr.
+ *        Each part has a header "X-Monotonic-Us": the kernel's timestamp of that frame,
+ *        microseconds on this board's monotonic clock (taken when the frame has arrived).
  * File:  vq-camera --file IN.raw --width W --height H --stride S --bits B
  *                       [--frame N] --out OUT.jpg [options]
  *
@@ -26,6 +28,9 @@
  *   --target T                   live: exposure target, mean green as a share of white
  *                                (default 0.15)
  *   --state FILE                 live: remember exposure and gain here between runs
+ *   --follow /dev/v4l-subdevK    live: no exposure control of its own; copy the exposure
+ *                                (in lines) and the gain of that other sensor, so two
+ *                                cameras in hardware sync expose for the same time
  *
  * Build: gcc -O3 -fopenmp -o vq-camera vq-camera.c -ljpeg -lm
  * Docs: ../docs/REFERENCE.md.
@@ -279,6 +284,15 @@ static int ctrl_range(int fd, uint32_t id, int *min, int *max)
 	return 0;
 }
 
+static int ctrl_get(int fd, uint32_t id, int *value)
+{
+	struct v4l2_control c = { .id = id };
+	if (ioctl(fd, VIDIOC_G_CTRL, &c) < 0)
+		return -1;
+	*value = c.value;
+	return 0;
+}
+
 static int ctrl_set(int fd, uint32_t id, int value)
 {
 	struct v4l2_ext_control c = { .id = id, .value = value };
@@ -308,6 +322,27 @@ static void ae_apply(struct ae *a)
 	a->total = a->exposure * (1024.0 / (1024.0 - code));
 	if (ctrl_set(a->fd, V4L2_CID_EXPOSURE, a->exposure) < 0 ||
 	    ctrl_set(a->fd, V4L2_CID_ANALOGUE_GAIN, a->gain_code) < 0)
+		fprintf(stderr, "vq-camera: setting exposure or gain failed: %s\n", strerror(errno));
+}
+
+/* Copy the leader sensor's exposure and gain, held to this sensor's own limits. */
+static void ae_follow(struct ae *a, int leader_fd)
+{
+	int exposure, code;
+	if (ctrl_get(leader_fd, V4L2_CID_EXPOSURE, &exposure) < 0 ||
+	    ctrl_get(leader_fd, V4L2_CID_ANALOGUE_GAIN, &code) < 0)
+		return;
+	if (exposure > a->exp_max) exposure = a->exp_max;
+	if (exposure < a->exp_min) exposure = a->exp_min;
+	if (code > a->gain_max) code = a->gain_max;
+	if (code < a->gain_min) code = a->gain_min;
+	if (exposure == a->exposure && code == a->gain_code)
+		return;
+	a->exposure = exposure;
+	a->gain_code = code;
+	a->total = exposure * (1024.0 / (1024.0 - code));
+	if (ctrl_set(a->fd, V4L2_CID_EXPOSURE, exposure) < 0 ||
+	    ctrl_set(a->fd, V4L2_CID_ANALOGUE_GAIN, code) < 0)
 		fprintf(stderr, "vq-camera: setting exposure or gain failed: %s\n", strerror(errno));
 }
 
@@ -358,7 +393,8 @@ static void requeue(int fd, int index)
 }
 
 static int run_live(struct isp *p, const char *device, const char *sensor, double fps,
-		    long frames, double target, const char *state_path, int order_given)
+		    long frames, double target, const char *state_path, int order_given,
+		    const char *follow)
 {
 	const enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	int fd = open(device, O_RDWR | O_NONBLOCK);
@@ -376,6 +412,9 @@ static int run_live(struct isp *p, const char *device, const char *sensor, doubl
 	isp_init(p);
 
 	struct ae ae = { .fd = -1, .target = target };
+	int leader_fd = -1;
+	if (follow && !sensor)
+		die("--follow needs --sensor");
 	if (sensor) {
 		ae.fd = open(sensor, O_RDWR);
 		if (ae.fd < 0) { perror(sensor); return 1; }
@@ -384,12 +423,22 @@ static int run_live(struct isp *p, const char *device, const char *sensor, doubl
 			die("the sensor has no exposure or gain control");
 		if (ae.gain_max > 960) ae.gain_max = 960;	/* x16 */
 		ae.total = ae.exp_max / 4.0;
+		if (follow) {
+			leader_fd = open(follow, O_RDWR);
+			if (leader_fd < 0) { perror(follow); return 1; }
+			state_path = NULL;
+		}
 		if (state_path) {
 			FILE *f = fopen(state_path, "r");
 			double t;
 			if (f) { if (fscanf(f, "%lf", &t) == 1 && t >= ae.exp_min) ae.total = t; fclose(f); }
 		}
-		ae_apply(&ae);
+		if (leader_fd >= 0) {
+			ae.exposure = ae.gain_code = -1;
+			ae_follow(&ae, leader_fd);
+		} else {
+			ae_apply(&ae);
+		}
 	}
 
 	struct v4l2_requestbuffers req = { .count = NBUF, .type = type, .memory = V4L2_MEMORY_MMAP };
@@ -407,12 +456,14 @@ static int run_live(struct isp *p, const char *device, const char *sensor, doubl
 	}
 	int t = type;
 	if (ioctl(fd, VIDIOC_STREAMON, &t) < 0) { perror("VIDIOC_STREAMON"); return 1; }
-	fprintf(stderr, "vq-camera: streaming %dx%d %d bit stride %d from %s; exposure %d..%d lines\n",
-		p->w, p->h, p->bits, p->stride, device, ae.exp_min, ae.exp_max);
+	fprintf(stderr, "vq-camera: streaming %dx%d %d bit stride %d from %s; exposure %d..%d lines%s%s\n",
+		p->w, p->h, p->bits, p->stride, device, ae.exp_min, ae.exp_max,
+		follow ? "; exposure and gain copied from " : "", follow ? follow : "");
 
 	long captured = 0, emitted = 0;
 	double last_emit = 0, last_frame = now_s(), t_start = now_s();
 	int since_ae = 0, settled = sensor ? 0 : 1, rc = 0;
+	long long have_us = 0;
 	while (!stop_flag && (frames <= 0 || emitted < frames)) {
 		struct pollfd pfd = { .fd = fd, .events = POLLIN };
 		int pr = poll(&pfd, 1, 500);
@@ -432,6 +483,7 @@ static int run_live(struct isp *p, const char *device, const char *sensor, doubl
 			if (have >= 0)
 				requeue(fd, have);
 			have = b.index;
+			have_us = (long long)b.timestamp.tv_sec * 1000000LL + b.timestamp.tv_usec;
 		}
 		if (have < 0)
 			continue;
@@ -439,7 +491,13 @@ static int run_live(struct isp *p, const char *device, const char *sensor, doubl
 		const uint8_t *packed = maps[have];
 		struct stats st;
 		isp_stats(p, packed, &st);
-		if (ae.fd >= 0 && ++since_ae >= 3) {	/* a change shows two frames later */
+		if (leader_fd >= 0) {
+			/* A sync sink's first frame is exposed while it waits for the first pulse
+			 * and comes out white (seen 2026-12-14); leave the first few out. */
+			ae_follow(&ae, leader_fd);
+			if (captured > 4)
+				settled = 1;
+		} else if (ae.fd >= 0 && ++since_ae >= 3) {	/* a change shows two frames later */
 			double ratio = ae_update(&ae, &st);
 			since_ae = 0;
 			if (!settled && ((ratio > 0.85 && ratio < 1.18) || captured > 40))
@@ -451,7 +509,8 @@ static int run_live(struct isp *p, const char *device, const char *sensor, doubl
 			uint8_t *jpeg; unsigned long len;
 			wb_from_stats(p, &st, &wr, &wb);
 			isp_process(p, packed, wr, wb, &jpeg, &len);
-			printf("--vqframe\r\nContent-Type: image/jpeg\r\nContent-Length: %lu\r\n\r\n", len);
+			printf("--vqframe\r\nContent-Type: image/jpeg\r\nX-Monotonic-Us: %lld\r\nContent-Length: %lu\r\n\r\n",
+			       have_us, len);
 			fwrite(jpeg, 1, len, stdout);
 			fputs("\r\n", stdout);
 			int gone = fflush(stdout) != 0;	/* the reader went away */
@@ -508,7 +567,7 @@ int main(int argc, char **argv)
 {
 	struct isp p = { .black = -1, .quality = 90, .wb_auto = 1, .wb_r = 1, .wb_b = 1, .gain = 1,
 			 .ccm = { 1, 0, 0, 0, 1, 0, 0, 0, 1 } };
-	const char *device = NULL, *sensor = NULL, *file = NULL, *out = NULL, *state = NULL;
+	const char *device = NULL, *sensor = NULL, *file = NULL, *out = NULL, *state = NULL, *follow = NULL;
 	double fps = 5, target = 0.15;
 	long frames = 0, frame = 0;
 	int order_given = 0, c;
@@ -517,7 +576,8 @@ int main(int argc, char **argv)
 		{ "width", 1, 0, 'W' }, { "height", 1, 0, 'H' }, { "stride", 1, 0, 'S' }, { "bits", 1, 0, 'B' },
 		{ "frame", 1, 0, 'n' }, { "order", 1, 0, 'O' }, { "wb", 1, 0, 'w' }, { "ccm", 1, 0, 'c' },
 		{ "gain", 1, 0, 'g' }, { "black", 1, 0, 'b' }, { "quality", 1, 0, 'q' }, { "fps", 1, 0, 'r' },
-		{ "frames", 1, 0, 'N' }, { "target", 1, 0, 't' }, { "state", 1, 0, 'T' }, { 0, 0, 0, 0 }
+		{ "frames", 1, 0, 'N' }, { "target", 1, 0, 't' }, { "state", 1, 0, 'T' }, { "follow", 1, 0, 'F' },
+		{ 0, 0, 0, 0 }
 	};
 	while ((c = getopt_long(argc, argv, "", opts, NULL)) != -1) {
 		switch (c) {
@@ -555,6 +615,7 @@ int main(int argc, char **argv)
 		case 'N': frames = atol(optarg); break;
 		case 't': target = atof(optarg); break;
 		case 'T': state = optarg; break;
+		case 'F': follow = optarg; break;
 		default: die("unknown option; see the top of vq-camera.c");
 		}
 	}
@@ -564,7 +625,7 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
 	if (device)
-		return run_live(&p, device, sensor, fps, frames, target, state, order_given);
+		return run_live(&p, device, sensor, fps, frames, target, state, order_given, follow);
 	if (file && out)
 		return run_file(&p, file, frame, out);
 	die("give --device (live) or --file and --out");
