@@ -37,10 +37,10 @@ Start with **[docs/INSTALL.md](docs/INSTALL.md)**.
 | --- | --- |
 | Board | Arduino VENTUNO Q (Qualcomm QCS8275), Ubuntu 24.04.5, kernel `6.8.0-1093-qcom` |
 | CAMERA0 | Arducam B0270 (IMX477, CS mount, motorised IR-cut filter), 2 lanes |
-| CAMERA1 | Raspberry Pi HQ Camera (IMX477), 2 lanes |
+| CAMERA1 | Arducam IMX477 board, the same as CAMERA0 without the IR-cut motor and light sensor, 15-pin connector, 2 lanes. Sold as "for Raspberry Pi HQ Camera"; it is not Raspberry Pi's own HQ Camera board |
 | CAMERA2 | Arducam IMX708 board with an M12 manual-focus lens, 2 lanes |
 
-Other kernel versions, other camera boards and other sensors were not tried.
+Other kernel versions, other camera boards and other sensors were not tried. Raspberry Pi's own HQ Camera board was not tried.
 
 ## What is in here
 
