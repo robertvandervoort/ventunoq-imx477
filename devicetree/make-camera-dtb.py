@@ -8,7 +8,8 @@ or imx708. The kernel has no runtime overlays (CONFIG_OF_OVERLAY is unset), so t
 is a whole tree that GRUB loads with `devicetree` (41_ventunoq_camera).
 
 Usage: sudo ./make-camera-dtb.py --camera0 imx477 [--camera1 imx477] [--camera2 imx708]
-                                 [--sync SOURCE,SINK[,SINK]] [--base in.dtb] [--out out.dtb]
+                                 [--sync SOURCE,SINK[,SINK]] [--power-on LIST]
+                                 [--base in.dtb] [--out out.dtb]
 
   --cameraN MODEL   the sensor on connector CAMERAn: imx477 or imx708. Name only the
                     connectors that have a camera plugged in.
@@ -20,6 +21,10 @@ Usage: sudo ./make-camera-dtb.py --camera0 imx477 [--camera1 imx477] [--camera2 
   --sync LIST       hardware sync between IMX477s whose XVS pads are wired together
                     (../docs/SYNC.md), for example --sync 0,1. The first connector is
                     the source. Leave it out for no sync.
+  --power-on LIST   connectors whose power switch stays on from boot, for example
+                    --power-on 2. Without it a switch is on only while the sensor driver
+                    uses the camera. Use it to measure the enable pin with a meter, or
+                    for a camera board that needs time to start (not tested to help).
 
 What it adds, for each connector named:
 
@@ -100,6 +105,8 @@ def main() -> int:
                             help=f"sensor on connector CAMERA{n}: imx477 or imx708")
     parser.add_argument("--base", help=f"tree to start from (default {BASE}, else the running tree)")
     parser.add_argument("--out", default=OUT, help=f"default {OUT}")
+    parser.add_argument("--power-on", metavar="LIST",
+                        help="connectors whose power switch stays on from boot, e.g. 2 or 0,2")
     parser.add_argument("--sync", metavar="SOURCE,SINK[,SINK]",
                         help="IMX477 connectors with XVS wired together; the first is the source")
     args = parser.parse_args()
@@ -118,6 +125,14 @@ def main() -> int:
                 parser.error(f"--sync names CAMERA{n}, which is not given as --camera{n} imx477; "
                              "only the imx477 driver has hardware sync")
     source = sync[0] if sync else None
+    power_on: tuple[int, ...] = ()
+    if args.power_on:
+        if not re.fullmatch(r"[012](,[012])*", args.power_on):
+            parser.error("--power-on wants connector numbers, for example 2 or 0,2")
+        power_on = tuple(int(n) for n in args.power_on.split(","))
+        for n in power_on:
+            if not models[n]:
+                parser.error(f"--power-on names CAMERA{n}, which has no --camera{n}")
     dst = args.out
     src = args.base or (BASE if os.path.exists(BASE) else "/sys/firmware/fdt")
     s = read_base(src)
@@ -305,7 +320,7 @@ camera@1a {{
         if not models[n]:
             continue
         pinctrl = f'\n\t\tpinctrl-names = "default";\n\t\tpinctrl-0 = <{pins}>;' if pins else ""
-        always_on = "\t\tregulator-always-on;\n" if n in sync else ""
+        always_on = "\t\tregulator-always-on;\n" if n in sync or n in power_on else ""
         extra += f"""
 
 \tcam{n}-power {{

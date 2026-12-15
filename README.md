@@ -50,8 +50,8 @@ Other kernel versions, other camera boards and other sensors were not tried. Ras
 | [`devicetree/`](devicetree) | `make-camera-dtb.py` writes a device tree with your cameras on the open drivers. `41_ventunoq_camera` is the GRUB entry that loads it. |
 | [`capture/`](capture) | `vq-camera.c`: raw frames in, exposure control, colour, JPEG out. Also converts a saved raw file. |
 | [`server/`](server) | `ventunoq-camera.py`: JPEG frames over HTTP, on demand. Its systemd unit. |
-| [`tools/`](tools) | Frame-count, timing and sync tests, a safe driver reload, an I2C bus rescue. |
-| [`docs/`](docs) | [INSTALL](docs/INSTALL.md), [REFERENCE](docs/REFERENCE.md) (how it works, checks, faults), [LINK-RATES](docs/LINK-RATES.md) (what was measured), [SYNC](docs/SYNC.md) (hardware sync between IMX477s). |
+| [`tools/`](tools) | Frame-count, timing and sync tests, a safe driver reload, an I2C bus rescue, a CAMERA2 power check for the stock stack. |
+| [`docs/`](docs) | [INSTALL](docs/INSTALL.md), [REFERENCE](docs/REFERENCE.md) (how it works, checks, faults), [LINK-RATES](docs/LINK-RATES.md) (what was measured), [SYNC](docs/SYNC.md) (hardware sync between IMX477s), [CAMERA2-POWER](docs/CAMERA2-POWER.md) (a camera on CAMERA2 that is not found). |
 | [`qualcomm-stack/`](qualcomm-stack) | The earlier work on the stock Qualcomm stack. See below. |
 
 ## If you stay on Qualcomm's stack
@@ -61,6 +61,7 @@ The first version of this repository was about the stock packages (`cam-server`,
 here as [docs/QUALCOMM-STACK.md](docs/QUALCOMM-STACK.md), with the frame server for that
 stack in [`qualcomm-stack/`](qualcomm-stack). The full-resolution fault is reported as
 [Launchpad bug #2192128](https://bugs.launchpad.net/ubuntu-qcom-iot/+bug/2192128).
+A camera on CAMERA2 that the stock stack does not find: [docs/CAMERA2-POWER.md](docs/CAMERA2-POWER.md).
 
 The two paths do not run side by side. The open drivers and Qualcomm's kernel driver
 claim the same hardware.
