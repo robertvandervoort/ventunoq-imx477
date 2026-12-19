@@ -10,11 +10,14 @@
 # This script does two things, both on the stock camera stack (Qualcomm's driver loaded):
 #   1. Stops cam-server, drives TLMM 82 high and waits while you measure the enable pin on
 #      the camera board. Press Enter to end; the line goes back low.
-#   2. Turns on the debug log of Qualcomm's sensor, I2C and GPIO code, restarts cam-server
-#      so it probes again, and saves the kernel log of that probe to a file. The log shows
-#      whether TLMM 82 went high, for how long, and what the sensor ID read returned.
+#   2. Saves the kernel log of the CAMERA2 probe with Qualcomm's sensor, I2C and GPIO debug
+#      log on. The driver probes only at boot (a cam-server restart does not probe again),
+#      so this takes a reboot: "log" turns the debug log on for the next boot, "collect"
+#      (after the reboot) saves the log, turns the debug log off and removes the setting.
+#      The log shows when TLMM 82 went high and when the sensor ID read failed.
 #
-# Usage: sudo sh camera2-power-check.sh [measure|log|both]   (default: both)
+# Usage: sudo sh camera2-power-check.sh [measure|log|collect|both]
+#   both (the default) = measure, then log. Reboot, then run collect.
 # Needs: gpiodetect and gpioset (package gpiod), systemd's cam-server unit.
 set -eu
 
@@ -23,6 +26,7 @@ LINE=82
 # Qualcomm debug module bits: CAM_SENSOR (5), CAM_CCI (14), CAM_RES (21), CAM_SENSOR_UTIL (36).
 MDL=0x1000204020
 PARAM=/sys/module/camera_qcs8300/parameters/debug_mdl
+CONF=/etc/modprobe.d/camera2-debug.conf
 OUT=${OUT:-camera2-probe-$(date +%Y%m%d-%H%M%S).log}
 
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
@@ -64,31 +68,41 @@ measure() {
 	systemctl start cam-server
 }
 
-probe_log() {
-	[ -w "$PARAM" ] || { echo "$PARAM not found: Qualcomm's camera driver is not loaded"; return 1; }
-	OLD=$(cat "$PARAM")
-	echo "$MDL" > "$PARAM"
-	MARK="camera2-power-check $(date +%s)"
-	echo "$MARK" > /dev/kmsg
-	echo "== Restarting cam-server so it probes the sensors again (30 s)"
-	systemctl restart cam-server
-	sleep 30
-	echo "$OLD" > "$PARAM"
-	dmesg | sed -n "/$MARK/,\$p" > "$OUT"
-	echo "== Saved $(wc -l < "$OUT") lines to $OUT"
-	echo "== The lines that matter (full log in the file):"
-	grep -E "gpio $LINE |set val $LINE|Seq type: 8|Probe (failed|success)|read id|CCI|cci" "$OUT" | head -60 || true
-	if ! grep -q "Probe" "$OUT"; then
-		echo "No probe lines after the restart. Make the setting survive a reboot instead:"
-		echo "  echo 'options camera_qcs8300 debug_mdl=$MDL' | sudo tee /etc/modprobe.d/camera-debug.conf"
-		echo "  sudo reboot   # then: sudo dmesg > camera2-probe-boot.log"
-		echo "  (remove /etc/modprobe.d/camera-debug.conf afterwards)"
+debug_on() {
+	echo "options camera_qcs8300 debug_mdl=$MDL" > "$CONF"
+	echo "== Wrote $CONF: Qualcomm's debug log is on from the next boot."
+	echo "Qualcomm's driver probes the sensors only at boot (a cam-server restart does not),"
+	echo "so reboot now, then run:"
+	echo "  sudo sh $0 collect"
+}
+
+collect() {
+	if [ -r "$PARAM" ] && [ "$(cat "$PARAM")" != "$MDL" ]; then
+		echo "debug_mdl is $(cat "$PARAM"), not $MDL: did you run '$0 log' and reboot?"
 	fi
+	dmesg > "$OUT"
+	echo "== Saved $(wc -l < "$OUT") lines to $OUT"
+	echo "== CAMERA2 (slot 27) probes, the lines that matter (full log in the file):"
+	# Slot 27's GPIO (its Linux number, from the request line), its reset steps, and what
+	# CCI2 (CAMERA2's I2C controller) got back.
+	awk '/cam-sensor2727, i: 0, gpio/ {for (k = 1; k < NF; k++) if ($k == "gpio") g = $(k + 1); print; next}
+		g && $0 ~ ("set val " g " *$") {print; s8 = 1; next}
+		s8 && /Seq type: 8/ {print; s8 = 0; next}
+		{s8 = 0}
+		/CCI2_.*ERROR with Slave/ {print; c2 = 1; next}
+		/CCI[013-9]_/ {c2 = 0}
+		c2 && /read id/ {print; next}
+		/Probe (failed|success).*slot:27/ {print; print "--"; c2 = 0}' "$OUT" || true
+	grep -q "Probe" "$OUT" || echo "No probe lines: the kernel log may have rolled over. Run collect soon after boot."
+	[ -w "$PARAM" ] && echo 0 > "$PARAM"
+	rm -f "$CONF"
+	echo "== Debug log off; removed $CONF."
 }
 
 case "$STEP" in
 	measure) measure ;;
-	log) probe_log ;;
-	both) measure; probe_log ;;
-	*) echo "usage: $0 [measure|log|both]"; exit 1 ;;
+	log) debug_on ;;
+	collect) collect ;;
+	both) measure; debug_on ;;
+	*) echo "usage: $0 [measure|log|collect|both]"; exit 1 ;;
 esac
